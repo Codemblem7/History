@@ -1,0 +1,623 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>ASCEND</title>
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Share+Tech+Mono&family=Bebas+Neue&display=swap');
+
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+  :root {
+    --bg:       #0a0a0f;
+    --surface:  #12121a;
+    --accent:   #00ffe0;
+    --accent2:  #ff3cac;
+    --player:   #00ffe0;
+    --platform: #1e1e30;
+    --plat-top: #00ffe0;
+    --goal:     #ff3cac;
+    --text:     #e0e0f0;
+    --dim:      #404060;
+  }
+
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: 'Share Tech Mono', monospace;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    min-height: 100vh;
+    overflow: hidden;
+  }
+
+  #ui-wrap {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+  }
+
+  #hud {
+    width: 480px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 6px 4px;
+    font-size: 13px;
+    letter-spacing: 0.1em;
+    color: var(--dim);
+  }
+
+  #hud span { color: var(--accent); }
+  #hud .label { color: var(--dim); margin-right: 4px; }
+
+  #canvas-wrap {
+    position: relative;
+    width: 480px;
+    height: 560px;
+    border: 1px solid #1e1e36;
+    box-shadow: 0 0 40px #00ffe015, 0 0 2px #00ffe040;
+    overflow: hidden;
+    background: var(--bg);
+  }
+
+  canvas {
+    display: block;
+    width: 480px;
+    height: 560px;
+    image-rendering: pixelated;
+  }
+
+  /* Scanline overlay */
+  #canvas-wrap::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: repeating-linear-gradient(
+      to bottom,
+      transparent 0px,
+      transparent 3px,
+      rgba(0,0,0,0.12) 3px,
+      rgba(0,0,0,0.12) 4px
+    );
+    pointer-events: none;
+    z-index: 10;
+  }
+
+  #controls {
+    width: 480px;
+    display: flex;
+    justify-content: center;
+    gap: 24px;
+    font-size: 11px;
+    color: var(--dim);
+    letter-spacing: 0.08em;
+    padding: 6px 0;
+  }
+
+  #controls kbd {
+    display: inline-block;
+    padding: 2px 6px;
+    border: 1px solid #2a2a40;
+    border-radius: 3px;
+    background: var(--surface);
+    color: var(--text);
+    font-family: inherit;
+    font-size: 11px;
+  }
+
+  /* Overlay screens */
+  #overlay {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    background: rgba(10,10,15,0.88);
+    z-index: 20;
+    gap: 16px;
+    text-align: center;
+    padding: 24px;
+  }
+
+  #overlay.hidden { display: none; }
+
+  #overlay h1 {
+    font-family: 'Bebas Neue', sans-serif;
+    font-size: 64px;
+    letter-spacing: 0.12em;
+    color: var(--accent);
+    text-shadow: 0 0 30px var(--accent), 0 0 60px var(--accent);
+    line-height: 1;
+  }
+
+  #overlay p {
+    font-size: 13px;
+    color: var(--dim);
+    letter-spacing: 0.1em;
+    max-width: 280px;
+    line-height: 1.7;
+  }
+
+  #overlay .sub {
+    font-size: 11px;
+    color: #2a2a50;
+  }
+
+  .blink {
+    animation: blink 1.2s step-end infinite;
+  }
+  @keyframes blink {
+    0%, 100% { opacity: 1; }
+    50%       { opacity: 0; }
+  }
+
+  #overlay .accent2 { color: var(--accent2); }
+</style>
+</head>
+<body>
+
+<div id="ui-wrap">
+  <div id="hud">
+    <div><span class="label">LEVEL</span><span id="hud-level">01</span></div>
+    <div><span class="label">HEIGHT</span><span id="hud-height">0</span><span class="label">m</span></div>
+    <div><span class="label">BEST</span><span id="hud-best">0</span><span class="label">m</span></div>
+  </div>
+
+  <div id="canvas-wrap">
+    <canvas id="c" width="480" height="560"></canvas>
+    <div id="overlay">
+      <h1>ASCEND</h1>
+      <p>Climb to the <span class="accent2">pink portal</span> on each level to advance.</p>
+      <p class="blink" style="color:var(--accent); font-size:14px; letter-spacing:0.2em;">PRESS ANY KEY</p>
+      <p class="sub">← → MOVE &nbsp;|&nbsp; SPACE / ↑ / W JUMP</p>
+    </div>
+  </div>
+
+  <div id="controls">
+    <span><kbd>← →</kbd> Move</span>
+    <span><kbd>Space</kbd> / <kbd>↑</kbd> Jump</span>
+    <span><kbd>R</kbd> Restart level</span>
+  </div>
+</div>
+
+<script>
+// ─────────────────────────────────────────────
+//  CONFIG
+// ─────────────────────────────────────────────
+const W = 480, H = 560;
+const GRAVITY    = 0.55;
+const JUMP_VEL   = -12.5;
+const MOVE_SPEED = 3.8;
+const TILE       = 16;
+
+// ─────────────────────────────────────────────
+//  LEVEL DATA
+//  Each platform: [x, y, width] in px (world coords)
+//  goal: {x, y} — top-left of goal tile
+//  spawn: {x, y}
+//  worldHeight: total scrollable height
+// ─────────────────────────────────────────────
+const LEVELS = [
+  { // Level 1 — tutorial
+    worldHeight: 1200,
+    spawn: { x: 200, y: 1100 },
+    goal:  { x: 210, y: 60  },
+    platforms: [
+      [0,   1140, 480], // floor
+      [60,  1020, 120],
+      [240, 1020, 120],
+      [140,  900, 140],
+      [20,   780, 120],
+      [280,  780, 140],
+      [100,  660, 180],
+      [240,  540, 140],
+      [60,   430, 160],
+      [200,  320, 160],
+      [100,  210, 200],
+      [160,  100, 160],
+    ],
+  },
+  { // Level 2 — gaps
+    worldHeight: 1400,
+    spawn: { x: 20, y: 1340 },
+    goal:  { x: 220, y: 60  },
+    platforms: [
+      [0,   1380, 120],
+      [200, 1380, 120],
+      [360, 1380, 120],
+      [80,  1260, 80 ],
+      [260, 1260, 80 ],
+      [400, 1140, 80 ],
+      [40,  1140, 100],
+      [200, 1020, 100],
+      [340,  900, 100],
+      [80,   800, 120],
+      [240,  680, 120],
+      [60,   560, 100],
+      [300,  460, 120],
+      [140,  360, 140],
+      [280,  260, 100],
+      [100,  160, 200],
+      [160,   80, 160],
+    ],
+  },
+  { // Level 3 — narrow & tall
+    worldHeight: 1800,
+    spawn: { x: 210, y: 1740 },
+    goal:  { x: 200, y: 60  },
+    platforms: [
+      [80,  1780, 320],
+      [0,   1660, 80 ],
+      [380, 1660, 100],
+      [160, 1560, 80 ],
+      [300, 1460, 80 ],
+      [60,  1380, 80 ],
+      [240, 1280, 80 ],
+      [360, 1180, 80 ],
+      [100, 1100, 80 ],
+      [260, 1000, 80 ],
+      [40,   920, 80 ],
+      [200,  820, 80 ],
+      [340,  720, 80 ],
+      [100,  640, 80 ],
+      [260,  540, 80 ],
+      [60,   440, 80 ],
+      [300,  360, 80 ],
+      [140,  260, 100],
+      [240,  160, 100],
+      [160,   80, 160],
+    ],
+  },
+  { // Level 4 — wide world
+    worldHeight: 2200,
+    spawn: { x: 20, y: 2140 },
+    goal:  { x: 210, y: 60  },
+    platforms: [
+      [0,    2180, 480],
+      [0,    2040, 120],
+      [220,  2040, 120],
+      [380,  1940, 100],
+      [60,   1900, 100],
+      [200,  1820, 80 ],
+      [340,  1720, 80 ],
+      [80,   1640, 80 ],
+      [240,  1560, 80 ],
+      [20,   1460, 80 ],
+      [300,  1380, 80 ],
+      [140,  1280, 80 ],
+      [360,  1200, 80 ],
+      [80,   1100, 80 ],
+      [220,  1000, 80 ],
+      [380,   920, 80 ],
+      [60,    820, 80 ],
+      [240,   720, 80 ],
+      [100,   620, 80 ],
+      [300,   520, 80 ],
+      [160,   420, 80 ],
+      [320,   320, 80 ],
+      [80,    240, 80 ],
+      [220,   160, 100],
+      [160,    80, 160],
+    ],
+  },
+];
+
+// ─────────────────────────────────────────────
+//  STATE
+// ─────────────────────────────────────────────
+const canvas  = document.getElementById('c');
+const ctx     = canvas.getContext('2d');
+const overlay = document.getElementById('overlay');
+
+let levelIdx = 0;
+let bestHeight = 0;
+let state = 'title'; // title | playing | dead | win | gameover
+
+const keys = {};
+document.addEventListener('keydown', e => {
+  keys[e.code] = true;
+  if (state === 'title') startLevel(0);
+  if (state === 'dead')  { if (e.code === 'KeyR') startLevel(levelIdx); }
+  if (state === 'win' || state === 'gameover') {
+    if (e.code === 'Space' || e.code === 'Enter') {
+      startLevel(state === 'gameover' ? 0 : levelIdx);
+    }
+  }
+});
+document.addEventListener('keyup',  e => { keys[e.code] = false; });
+
+// ─────────────────────────────────────────────
+//  PLAYER
+// ─────────────────────────────────────────────
+const PW = 18, PH = 24;
+const player = { x:0, y:0, vx:0, vy:0, onGround:false, coyote:0, jumpBuffer:0 };
+
+function spawnPlayer(lvl) {
+  player.x = lvl.spawn.x;
+  player.y = lvl.spawn.y;
+  player.vx = 0;
+  player.vy = 0;
+  player.onGround = false;
+  player.coyote = 0;
+  player.jumpBuffer = 0;
+}
+
+// ─────────────────────────────────────────────
+//  CAMERA
+// ─────────────────────────────────────────────
+let cam = { y: 0 }; // world-y of top of screen
+
+function updateCam(worldHeight) {
+  // Keep player in middle-ish of screen
+  const target = player.y - H * 0.55;
+  cam.y += (target - cam.y) * 0.1;
+  cam.y = Math.max(0, Math.min(cam.y, worldHeight - H));
+}
+
+// ─────────────────────────────────────────────
+//  LEVEL START
+// ─────────────────────────────────────────────
+function startLevel(idx) {
+  levelIdx = idx;
+  const lvl = LEVELS[idx];
+  spawnPlayer(lvl);
+  cam.y = lvl.worldHeight - H;
+  state = 'playing';
+  overlay.classList.add('hidden');
+  updateHUD();
+}
+
+// ─────────────────────────────────────────────
+//  PHYSICS & COLLISION
+// ─────────────────────────────────────────────
+function updatePhysics() {
+  const lvl = LEVELS[levelIdx];
+
+  // Input
+  if (keys['ArrowLeft']  || keys['KeyA']) player.vx = -MOVE_SPEED;
+  else if (keys['ArrowRight'] || keys['KeyD']) player.vx =  MOVE_SPEED;
+  else player.vx *= 0.75;
+
+  // Coyote time & jump buffer
+  if (player.onGround) player.coyote = 8;
+  else player.coyote = Math.max(0, player.coyote - 1);
+
+  if (keys['Space'] || keys['ArrowUp'] || keys['KeyW']) player.jumpBuffer = 8;
+  else player.jumpBuffer = Math.max(0, player.jumpBuffer - 1);
+
+  if (player.jumpBuffer > 0 && player.coyote > 0) {
+    player.vy = JUMP_VEL;
+    player.coyote = 0;
+    player.jumpBuffer = 0;
+  }
+
+  // Gravity
+  player.vy += GRAVITY;
+  player.vy = Math.min(player.vy, 18); // terminal velocity
+
+  // Move X
+  player.x += player.vx;
+  // Wrap X
+  if (player.x + PW < 0) player.x = W;
+  if (player.x > W)      player.x = -PW;
+
+  // Collide X with platforms (push out)
+  player.onGround = false;
+
+  // Move Y
+  player.y += player.vy;
+
+  // Collide Y with platforms
+  for (const [px, py, pw] of lvl.platforms) {
+    // Player feet
+    const prevBottom = player.y + PH - player.vy;
+    const curBottom  = player.y + PH;
+    if (
+      player.x + PW > px + 2 &&
+      player.x < px + pw - 2 &&
+      curBottom >= py &&
+      prevBottom <= py + 4 &&
+      player.vy >= 0
+    ) {
+      player.y = py - PH;
+      player.vy = 0;
+      player.onGround = true;
+    }
+  }
+
+  // Fell off bottom → die
+  if (player.y > lvl.worldHeight + 100) die();
+
+  // Goal collision
+  const gx = lvl.goal.x, gy = lvl.goal.y;
+  const GS = 28;
+  if (
+    player.x + PW > gx && player.x < gx + GS &&
+    player.y + PH > gy && player.y < gy + GS
+  ) reachGoal();
+}
+
+function die() {
+  state = 'dead';
+  showOverlay(`<h1 style="color:var(--accent2)">DEAD</h1><p style="margin-top:8px">Press <span style="color:var(--accent)">R</span> to retry</p>`);
+}
+
+function reachGoal() {
+  const next = levelIdx + 1;
+  if (next >= LEVELS.length) {
+    state = 'gameover';
+    showOverlay(`<h1>YOU WIN</h1><p>All ${LEVELS.length} levels cleared.</p><p class="blink" style="color:var(--accent);font-size:13px;letter-spacing:0.2em;margin-top:12px">PRESS SPACE</p>`);
+  } else {
+    state = 'win';
+    showOverlay(`<h1>LEVEL ${next + 1}</h1><p style="color:var(--dim);margin-top:6px">Next floor awaits.</p><p class="blink" style="color:var(--accent);font-size:13px;letter-spacing:0.2em;margin-top:12px">PRESS SPACE</p>`,
+    () => startLevel(next));
+    setTimeout(() => startLevel(next), 1800);
+  }
+}
+
+// ─────────────────────────────────────────────
+//  HUD
+// ─────────────────────────────────────────────
+function updateHUD() {
+  const lvl = LEVELS[levelIdx];
+  const height = Math.max(0, Math.round((lvl.worldHeight - player.y) / 10));
+  if (height > bestHeight) bestHeight = height;
+  document.getElementById('hud-level').textContent  = String(levelIdx + 1).padStart(2, '0');
+  document.getElementById('hud-height').textContent = height;
+  document.getElementById('hud-best').textContent   = bestHeight;
+}
+
+// ─────────────────────────────────────────────
+//  OVERLAY HELPER
+// ─────────────────────────────────────────────
+function showOverlay(html) {
+  overlay.innerHTML = html;
+  overlay.classList.remove('hidden');
+}
+
+// ─────────────────────────────────────────────
+//  DRAW
+// ─────────────────────────────────────────────
+// Particle system for ambient dust
+const particles = Array.from({length: 30}, () => resetParticle({}));
+function resetParticle(p) {
+  p.x  = Math.random() * W;
+  p.y  = Math.random() * H;
+  p.vy = -(0.2 + Math.random() * 0.5);
+  p.a  = Math.random() * 0.35 + 0.05;
+  p.r  = Math.random() * 1.5 + 0.5;
+  return p;
+}
+
+function drawScene() {
+  const lvl = LEVELS[levelIdx];
+  ctx.clearRect(0, 0, W, H);
+
+  // Background gradient
+  const bg = ctx.createLinearGradient(0, 0, 0, H);
+  bg.addColorStop(0, '#06060e');
+  bg.addColorStop(1, '#0e0e1a');
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, W, H);
+
+  // Grid lines (subtle)
+  ctx.strokeStyle = 'rgba(0,255,224,0.025)';
+  ctx.lineWidth = 1;
+  for (let x = 0; x < W; x += 40) {
+    ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke();
+  }
+  for (let y = 0; y < H; y += 40) {
+    ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke();
+  }
+
+  // Particles
+  for (const p of particles) {
+    p.y += p.vy;
+    if (p.y < -4) resetParticle(p), p.y = H + 4;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+    ctx.fillStyle = `rgba(0,255,224,${p.a})`;
+    ctx.fill();
+  }
+
+  const sy = cam.y; // screen-y offset
+
+  // Goal glow + sprite
+  const gx = lvl.goal.x, gy = lvl.goal.y - sy;
+  const GS = 28;
+  const pulse = 0.5 + 0.5 * Math.sin(Date.now() * 0.004);
+  ctx.save();
+  ctx.shadowColor = '#ff3cac';
+  ctx.shadowBlur  = 20 + 12 * pulse;
+  ctx.fillStyle   = `rgba(255,60,172,${0.15 + 0.1 * pulse})`;
+  ctx.fillRect(gx - 8, gy - 8, GS + 16, GS + 16);
+  ctx.shadowBlur  = 8;
+  ctx.fillStyle   = '#ff3cac';
+  ctx.fillRect(gx, gy, GS, GS);
+  // Inner lighter square
+  ctx.fillStyle = 'rgba(255,200,230,0.6)';
+  ctx.fillRect(gx + 6, gy + 6, GS - 12, GS - 12);
+  ctx.restore();
+
+  // Platforms
+  for (const [px, py, pw] of lvl.platforms) {
+    const sy2 = py - sy;
+    if (sy2 > H + 20 || sy2 < -20) continue;
+
+    // Body
+    ctx.fillStyle = '#12121e';
+    ctx.fillRect(px, sy2, pw, TILE);
+
+    // Top edge glow
+    ctx.shadowColor = '#00ffe0';
+    ctx.shadowBlur  = 6;
+    ctx.fillStyle   = '#00ffe0';
+    ctx.fillRect(px, sy2, pw, 2);
+    ctx.shadowBlur  = 0;
+
+    // Side dots
+    ctx.fillStyle = 'rgba(0,255,224,0.15)';
+    for (let i = 8; i < pw - 4; i += 16) {
+      ctx.fillRect(px + i, sy2 + 5, 2, 4);
+    }
+  }
+
+  // Player
+  const px = player.x, py = player.y - sy;
+  ctx.save();
+  ctx.shadowColor = '#00ffe0';
+  ctx.shadowBlur  = 12;
+  // Body
+  ctx.fillStyle = '#00ffe0';
+  ctx.fillRect(px + 3, py + 4, PW - 6, PH - 4);
+  // Head
+  ctx.fillRect(px + 4, py, PW - 8, 10);
+  // Eyes
+  ctx.fillStyle = '#0a0a0f';
+  ctx.fillRect(px + 6, py + 2, 3, 3);
+  ctx.fillRect(px + PW - 9, py + 2, 3, 3);
+  // Legs anim
+  const legOff = player.onGround ? Math.sin(Date.now() * 0.015) * 2 : 0;
+  ctx.fillStyle = '#00ffe0';
+  ctx.fillRect(px + 3,       py + PH - 4, 5, 4 + legOff);
+  ctx.fillRect(px + PW - 8,  py + PH - 4, 5, 4 - legOff);
+  ctx.restore();
+
+  // Height indicator on right edge
+  const heightPct = 1 - (player.y / lvl.worldHeight);
+  ctx.fillStyle = 'rgba(0,255,224,0.1)';
+  ctx.fillRect(W - 4, 0, 4, H);
+  ctx.fillStyle = '#00ffe0';
+  ctx.fillRect(W - 4, H - H * heightPct, 4, 4);
+}
+
+// ─────────────────────────────────────────────
+//  LOOP
+// ─────────────────────────────────────────────
+function loop() {
+  if (state === 'playing') {
+    updatePhysics();
+    updateCam(LEVELS[levelIdx].worldHeight);
+    updateHUD();
+  }
+  drawScene();
+  requestAnimationFrame(loop);
+}
+
+// Initial overlay
+showOverlay(`
+  <h1>ASCEND</h1>
+  <p>Climb to the <span style="color:var(--accent2)">pink portal</span> on each floor to advance.</p>
+  <p class="blink" style="color:var(--accent);font-size:14px;letter-spacing:0.2em;margin-top:12px">PRESS ANY KEY</p>
+  <p style="color:#2a2a50;font-size:11px;margin-top:8px">← → MOVE &nbsp;|&nbsp; SPACE / ↑ JUMP &nbsp;|&nbsp; R RESTART</p>
+`);
+
+loop();
+</script>
+</body>
+</html>
